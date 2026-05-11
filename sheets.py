@@ -233,20 +233,73 @@ def _indice_fila_total(hoja) -> Optional[int]:
     return None
 
 
-def _recalcular_fila_total_hoja(hoja) -> None:
-    filas = [f for f in hoja.get_all_values()[1:] if not _es_fila_total(f)]
-    total = 0.0
-    for fila in filas:
-        item = _fila_a_dict(fila)
-        if item:
-            total += float(item["ingreso_dentista"])
+def _aplicar_formato_fila_total(hoja, idx_total: int) -> None:
+    # Reaplica formato visual a la fila TOTAL para evitar que se desplace
+    # cuando se insertan nuevas filas antes de ella.
+    hoja.format(
+        f"A{idx_total}:J{idx_total}",
+        {
+            "textFormat": {"bold": True},
+            "backgroundColor": {"red": 0.85, "green": 0.95, "blue": 0.85},
+            "borders": {
+                "top": {
+                    "style": "SOLID_THICK",
+                    "color": {"red": 0.20, "green": 0.45, "blue": 0.20},
+                }
+            },
+        },
+    )
+    hoja.format(
+        f"J{idx_total}",
+        {
+            "numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"},
+            "horizontalAlignment": "RIGHT",
+        },
+    )
 
-    fila_total = ["", "", "", "", "", "", "TOTAL", "", "", f"{total:.2f}"]
+
+def _aplicar_formato_fila_datos(hoja, idx_fila: int) -> None:
+    # Normaliza la fila de datos para que no herede el estilo visual del TOTAL.
+    hoja.format(
+        f"A{idx_fila}:J{idx_fila}",
+        {
+            "textFormat": {"bold": False},
+            "backgroundColor": {"red": 1.0, "green": 1.0, "blue": 1.0},
+            "borders": {
+                "top": {"style": "NONE"},
+                "bottom": {"style": "NONE"},
+                "left": {"style": "NONE"},
+                "right": {"style": "NONE"},
+            },
+        },
+    )
+    hoja.format(f"H{idx_fila}", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
+    hoja.format(f"J{idx_fila}", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
+    hoja.format(f"I{idx_fila}", {"numberFormat": {"type": "NUMBER", "pattern": "0.00"}})
+
+
+def _recalcular_fila_total_hoja(hoja) -> None:
     idx_total = _indice_fila_total(hoja)
+    idx_datos_final = (idx_total - 1) if idx_total else len(hoja.get_all_values())
+    if idx_datos_final < 2:
+        formula_precio_total = "=0"
+        formula_porcentaje = ""
+        formula_ingreso_total = "=0"
+    else:
+        formula_precio_total = f"=SUM(H2:H{idx_datos_final})"
+        # Todas las filas de la hoja son de la misma clinica, por tanto el % es el mismo.
+        formula_porcentaje = f"=IFERROR(INDEX(I2:I{idx_datos_final},1),\"\")"
+        formula_ingreso_total = f"=SUM(J2:J{idx_datos_final})"
+    fila_total = ["", "", "", "", "", "", "TOTAL", formula_precio_total, formula_porcentaje, formula_ingreso_total]
+
     if idx_total:
-        hoja.update(f"A{idx_total}:J{idx_total}", [fila_total])
+        hoja.update(f"A{idx_total}:J{idx_total}", [fila_total], value_input_option="USER_ENTERED")
+        _aplicar_formato_fila_total(hoja, idx_total)
     else:
         hoja.append_row(fila_total, value_input_option="USER_ENTERED")
+        nuevo_idx = _indice_fila_total(hoja)
+        if nuevo_idx:
+            _aplicar_formato_fila_total(hoja, nuevo_idx)
 
 
 def recalcular_fila_total() -> None:
@@ -290,8 +343,11 @@ def anadir_fila(datos: dict[str, Any]) -> dict[str, Any]:
     idx_total = _indice_fila_total(hoja)
     if idx_total:
         hoja.insert_row(fila, index=idx_total, value_input_option="USER_ENTERED")
+        _aplicar_formato_fila_datos(hoja, idx_total)
     else:
         hoja.append_row(fila, value_input_option="USER_ENTERED")
+        idx_nueva = len(hoja.get_all_values())
+        _aplicar_formato_fila_datos(hoja, idx_nueva)
 
     _recalcular_fila_total_hoja(hoja)
     datos["id"] = fila_id

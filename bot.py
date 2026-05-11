@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -57,6 +58,43 @@ def cargar_clinicas() -> dict[str, dict[str, Any]]:
     if not isinstance(data, dict):
         raise RuntimeError("clinicas.json no tiene el formato esperado.")
     return data
+
+
+def _normalizar_texto(texto: str) -> str:
+    t = (texto or "").strip().lower()
+    t = unicodedata.normalize("NFD", t)
+    t = "".join(ch for ch in t if unicodedata.category(ch) != "Mn")
+    t = re.sub(r"\bclinica\b", "", t)
+    t = re.sub(r"[^a-z0-9]+", " ", t).strip()
+    return t
+
+
+def _resolver_alias_clinica(clinica_entrada: str, clinicas: dict[str, dict[str, Any]]) -> Optional[str]:
+    entrada_norm = _normalizar_texto(clinica_entrada)
+    if not entrada_norm:
+        return None
+
+    # 1) match directo contra alias.
+    for alias in clinicas.keys():
+        if entrada_norm == _normalizar_texto(alias):
+            return alias
+
+    # 2) match contra nombre visible de clinica.
+    for alias, cfg in clinicas.items():
+        nombre = str(cfg.get("nombre", ""))
+        if entrada_norm == _normalizar_texto(nombre):
+            return alias
+
+    # 3) contains parcial en ambos sentidos.
+    for alias, cfg in clinicas.items():
+        alias_norm = _normalizar_texto(alias)
+        nombre_norm = _normalizar_texto(str(cfg.get("nombre", "")))
+        if entrada_norm in {alias_norm, nombre_norm}:
+            return alias
+        if entrada_norm in nombre_norm or alias_norm in entrada_norm:
+            return alias
+
+    return None
 
 
 def _formatear_euros(valor: float) -> str:
@@ -124,6 +162,37 @@ def _extraer_fecha_hora_tratamiento(texto: str, fecha_mensaje: datetime) -> tupl
             fecha_tratamiento = datetime(anio, mes, dia, tzinfo=TZ).date()
         except ValueError:
             pass
+    else:
+        # Soporta formato en texto: "4 de mayo" o "4 de mayo de 2026"
+        meses_txt = {
+            "enero": 1,
+            "febrero": 2,
+            "marzo": 3,
+            "abril": 4,
+            "mayo": 5,
+            "junio": 6,
+            "julio": 7,
+            "agosto": 8,
+            "septiembre": 9,
+            "setiembre": 9,
+            "octubre": 10,
+            "noviembre": 11,
+            "diciembre": 12,
+        }
+        match_fecha_texto = re.search(
+            r"\b(\d{1,2})\s+de\s+"
+            r"(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)"
+            r"(?:\s+de\s+(\d{4}))?\b",
+            texto_limpio,
+        )
+        if match_fecha_texto:
+            dia = int(match_fecha_texto.group(1))
+            mes_num = meses_txt[match_fecha_texto.group(2)]
+            anio = int(match_fecha_texto.group(3)) if match_fecha_texto.group(3) else fecha_mensaje.year
+            try:
+                fecha_tratamiento = datetime(anio, mes_num, dia, tzinfo=TZ).date()
+            except ValueError:
+                pass
 
     hora_tratamiento = "-"
     match_hora_ampm = re.search(r"\b(?:a\s+las\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", texto_limpio)
@@ -152,13 +221,42 @@ def _extraer_fecha_hora_tratamiento(texto: str, fecha_mensaje: datetime) -> tupl
     return fecha_tratamiento.strftime("%Y-%m-%d"), hora_tratamiento
 
 
+def _texto_tiene_fecha_explicita(texto: str) -> bool:
+    t = texto.lower()
+    if "hoy" in t or "ayer" in t:
+        return True
+    if re.search(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b", t):
+        return True
+    if re.search(
+        r"\b\d{1,2}\s+de\s+"
+        r"(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)"
+        r"(?:\s+de\s+\d{4})?\b",
+        t,
+    ):
+        return True
+    return False
+
+
+def _texto_tiene_hora_explicita(texto: str) -> bool:
+    t = texto.lower()
+    if re.search(r"\b(?:a\s+las\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", t):
+        return True
+    if re.search(r"\b(?:a\s+las\s+)?([01]?\d|2[0-3])[:h.]([0-5]\d)\b", t):
+        return True
+    if re.search(r"\b(?:a\s+las\s+)?([01]?\d|2[0-3])\b", t) and (" a las " in f" {t} " or "hoy a " in t):
+        return True
+    return False
+
+
 def _resolver_fecha_hora_tratamiento(
     datos_parser: dict[str, Any], texto: str, fecha_mensaje: datetime
 ) -> tuple[str, str]:
     fecha_tratamiento, hora_tratamiento = _extraer_fecha_hora_tratamiento(texto, fecha_mensaje)
+    hay_fecha_explicita = _texto_tiene_fecha_explicita(texto)
+    hay_hora_explicita = _texto_tiene_hora_explicita(texto)
 
     fecha_parser = datos_parser.get("fecha_tratamiento")
-    if isinstance(fecha_parser, str) and fecha_parser.strip():
+    if isinstance(fecha_parser, str) and fecha_parser.strip() and not hay_fecha_explicita:
         fp = fecha_parser.strip().lower()
         if fp == "hoy":
             fecha_tratamiento = fecha_mensaje.strftime("%Y-%m-%d")
@@ -171,7 +269,7 @@ def _resolver_fecha_hora_tratamiento(
                 pass
 
     hora_parser = datos_parser.get("hora_tratamiento")
-    if isinstance(hora_parser, str) and hora_parser.strip():
+    if isinstance(hora_parser, str) and hora_parser.strip() and not hay_hora_explicita:
         hp = hora_parser.strip()
         if hp == "-":
             hora_tratamiento = "-"
@@ -192,7 +290,7 @@ def _fecha_iso_a_legible(fecha_iso: str, fallback: datetime) -> str:
 
 
 async def _gestionar_registro(update: Update, datos: dict[str, Any], clinicas: dict[str, dict[str, Any]]) -> None:
-    clinica_alias = str(datos["clinica"]).strip().lower()
+    clinica_alias = _resolver_alias_clinica(str(datos.get("clinica", "")), clinicas)
     clinica_cfg = clinicas.get(clinica_alias)
     if not clinica_cfg:
         await update.message.reply_text(
