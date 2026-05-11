@@ -1,0 +1,14 @@
+{
+  "torrijos": {
+    "nombre": "Clinica Torrijos",
+    "porcentaje": 40
+  },
+  "duperier": {
+    "nombre": "Clinica Duperier",
+    "porcentaje": 30
+  },
+  "hermosilla": {
+    "nombre": "Clinica Hermosilla",
+    "porcentaje": 40
+  }
+}
