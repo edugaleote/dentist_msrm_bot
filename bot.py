@@ -147,6 +147,8 @@ def _extraer_fecha_hora_tratamiento(texto: str, fecha_mensaje: datetime) -> tupl
     fecha_tratamiento = fecha_mensaje.date()
     if "ayer" in texto_limpio:
         fecha_tratamiento = fecha_tratamiento - timedelta(days=1)
+    if "mañana" in texto_limpio or "manana" in texto_limpio:
+        fecha_tratamiento = fecha_tratamiento + timedelta(days=1)
 
     match_fecha = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", texto_limpio)
     if match_fecha:
@@ -195,7 +197,7 @@ def _extraer_fecha_hora_tratamiento(texto: str, fecha_mensaje: datetime) -> tupl
                 pass
 
     hora_tratamiento = "-"
-    match_hora_ampm = re.search(r"\b(?:a\s+las\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", texto_limpio)
+    match_hora_ampm = re.search(r"\b(?:a\s+las\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b", texto_limpio)
     if match_hora_ampm:
         hora = int(match_hora_ampm.group(1))
         minutos = int(match_hora_ampm.group(2) or 0)
@@ -223,7 +225,7 @@ def _extraer_fecha_hora_tratamiento(texto: str, fecha_mensaje: datetime) -> tupl
 
 def _texto_tiene_fecha_explicita(texto: str) -> bool:
     t = texto.lower()
-    if "hoy" in t or "ayer" in t:
+    if "hoy" in t or "ayer" in t or "mañana" in t or "manana" in t:
         return True
     if re.search(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b", t):
         return True
@@ -239,7 +241,7 @@ def _texto_tiene_fecha_explicita(texto: str) -> bool:
 
 def _texto_tiene_hora_explicita(texto: str) -> bool:
     t = texto.lower()
-    if re.search(r"\b(?:a\s+las\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", t):
+    if re.search(r"\b(?:a\s+las\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b", t):
         return True
     if re.search(r"\b(?:a\s+las\s+)?([01]?\d|2[0-3])[:h.]([0-5]\d)\b", t):
         return True
