@@ -215,14 +215,18 @@ def _normalizar_tratamiento(original: str) -> str:
     )
     normalizado = patron.sub(reemplazar, txt)
     normalizado = re.sub(r"\s*\+\s*", " + ", normalizado)
+    # Capitalización consistente para términos no abreviados.
+    conectores = {"a", "de", "del", "la", "el", "los", "las", "y", "con", "sin", "por", "para"}
     palabras = []
     for w in " ".join(normalizado.split()).split(" "):
         if w in {"+", "ª", "º"} or re.match(r"^\d+[ªº]?$", w):
             palabras.append(w)
         elif re.match(r"^[A-ZÁÉÍÓÚÜÑ]{2,}$", w):
             palabras.append(w.capitalize())
+        elif w.lower() in conectores:
+            palabras.append(w.lower())
         else:
-            palabras.append(w)
+            palabras.append(w[:1].upper() + w[1:].lower() if w else w)
     return " ".join(palabras)
 
 
@@ -471,9 +475,10 @@ async def _gestionar_registro(update: Update, datos: dict[str, Any], clinicas: d
     fecha_tratamiento_iso, hora_tratamiento = _resolver_fecha_hora_tratamiento(datos, texto_original, fecha_msg)
     fecha_mensaje_legible = _formatear_fecha_legible(fecha_msg)
     fecha_tratamiento_legible = _fecha_iso_a_legible(fecha_tratamiento_iso, fecha_msg)
-    paciente = _formatear_iniciales_paciente(
-        str(datos.get("paciente") or _extraer_paciente_desde_texto(texto_original, clinica_alias))
-    )
+    # Regla robusta: si hay iniciales detectables en el texto, mandan sobre el LLM.
+    paciente_texto = _extraer_paciente_desde_texto(texto_original, clinica_alias)
+    paciente_llm = _formatear_iniciales_paciente(str(datos.get("paciente", "")))
+    paciente = _formatear_iniciales_paciente(paciente_texto or paciente_llm)
     tratamiento_original = str(datos.get("tratamiento", "")).strip()
     tratamiento_por_descarte = _extraer_tratamiento_por_descarte(
         texto_original, clinica_alias, precio, fecha_msg, paciente
