@@ -19,6 +19,7 @@ from sheets import (
     borrar_ultima_fila,
     crear_fila_total,
     crear_hoja_mes,
+    editar_ultimo_tratamiento,
     eliminar_fila_por_id,
     exportar_excel,
     nombre_archivo_mes,
@@ -97,8 +98,168 @@ def _resolver_alias_clinica(clinica_entrada: str, clinicas: dict[str, dict[str, 
     return None
 
 
+def _resolver_alias_clinica_desde_texto(texto: str, clinicas: dict[str, dict[str, Any]]) -> Optional[str]:
+    entrada = _normalizar_texto(texto)
+    if not entrada:
+        return None
+    tokens = entrada.split()
+    candidatos: list[tuple[int, str]] = []
+    for alias, cfg in clinicas.items():
+        alias_norm = _normalizar_texto(alias)
+        nombre_norm = _normalizar_texto(str(cfg.get("nombre", "")))
+        for objetivo in (alias_norm, nombre_norm):
+            if not objetivo:
+                continue
+            objetivo_tokens = objetivo.split()
+            # Match exacto por subfrase de tokens para evitar falsos positivos.
+            for i in range(0, max(len(tokens) - len(objetivo_tokens) + 1, 0)):
+                if tokens[i : i + len(objetivo_tokens)] == objetivo_tokens:
+                    candidatos.append((len(objetivo_tokens), alias))
+                    break
+    if not candidatos:
+        return None
+    candidatos.sort(reverse=True)
+    return candidatos[0][1]
+
+
 def _formatear_euros(valor: float) -> str:
     return f"{valor:.2f}€"
+
+
+def _formatear_iniciales_paciente(valor: str) -> str:
+    t = (valor or "").strip().upper()
+    if not t:
+        return ""
+    if t in {"DESCONOCIDO", "PACIENTE", "PCTE", "N/A", "NA", "NONE"}:
+        return ""
+    grupos = [g for g in re.split(r"[^A-Z0-9]+", t) if g]
+    if len(grupos) >= 2:
+        return ".".join(grupos)
+    if len(t) <= 5 and t.isalpha():
+        return ".".join(list(t))
+    return t
+
+
+def _extraer_paciente_desde_texto(texto: str, clinica_alias: str = "") -> str:
+    # 1) Formato con puntos: j.g.v / eg.h.r
+    match_puntos = re.search(r"\b([A-Za-z](?:\.[A-Za-z]{1,3}){1,7})\b", texto)
+    if match_puntos:
+        return _formatear_iniciales_paciente(match_puntos.group(1))
+
+    # 2) Formato compacto: msrm / jgv / jg (2-4 letras).
+    pre = texto
+    if clinica_alias:
+        mclin = re.search(rf"\b{re.escape(clinica_alias)}\b", texto, flags=re.IGNORECASE)
+        if mclin:
+            pre = texto[: mclin.start()]
+    tokens = re.findall(r"\b([A-Za-z]{2,4})\b", pre)
+    stop = {
+        "clinica",
+        "hoy",
+        "ayer",
+        "manana",
+        "mañana",
+        "am",
+        "pm",
+        "las",
+        "los",
+        "euros",
+        "euro",
+        "de",
+        "del",
+        "la",
+        "el",
+        "a",
+    }
+    for token in reversed(tokens):
+        if token.lower() in stop:
+            continue
+        return _formatear_iniciales_paciente(token)
+    return ""
+
+
+def _normalizar_tratamiento(original: str) -> str:
+    txt = " ".join((original or "").strip().split())
+    if not txt:
+        return ""
+
+    reglas = {
+        "REV": ("Revision", "Revisiones"),
+        "REVI": ("Revision", "Revisiones"),
+        "RECO": ("Reconstruccion", "Reconstrucciones"),
+        "REC": ("Reconstruccion", "Reconstrucciones"),
+        "RECOS": ("Reconstruccion", "Reconstrucciones"),
+        "RAR": ("Raspado Alisado Radicular", "Raspados Alisados Radiculares"),
+        "OBT": ("Obturacion", "Obturaciones"),
+        "OBTU": ("Obturacion", "Obturaciones"),
+        "OBTUS": ("Obturacion", "Obturaciones"),
+        "EMPASTE": ("Empaste", "Empastes"),
+        "EMPASTES": ("Empaste", "Empastes"),
+        "URG": ("Urgencia", "Urgencias"),
+        "PROFI": ("Profilaxis", "Profilaxis"),
+        "LIMP": ("Limpieza", "Limpiezas"),
+        "LIMPIEZA": ("Limpieza", "Limpiezas"),
+    }
+
+    def reemplazar(match: re.Match) -> str:
+        cantidad_str = match.group(1)
+        clave = match.group(2).upper()
+        cantidad = int(cantidad_str) if cantidad_str else 1
+        singular, plural = reglas[clave]
+        termino = plural if cantidad > 1 else singular
+        return f"{cantidad} {termino}" if cantidad_str else termino
+
+    patron = re.compile(
+        r"\b(\d+)?\s*(REV|REVI|RECO|RECOS|RECO|REC|RAR|OBTUS|OBTU|OBT|EMPASTE|EMPASTES|URG|PROFI|LIMP|LIMPIEZA)\b",
+        flags=re.IGNORECASE,
+    )
+    normalizado = patron.sub(reemplazar, txt)
+    normalizado = re.sub(r"\s*\+\s*", " + ", normalizado)
+    palabras = []
+    for w in " ".join(normalizado.split()).split(" "):
+        if w in {"+", "ª", "º"} or re.match(r"^\d+[ªº]?$", w):
+            palabras.append(w)
+        elif re.match(r"^[A-ZÁÉÍÓÚÜÑ]{2,}$", w):
+            palabras.append(w.capitalize())
+        else:
+            palabras.append(w)
+    return " ".join(palabras)
+
+
+def _extraer_tratamiento_por_descarte(
+    texto: str, clinica_alias: str, precio: float, fecha_mensaje: datetime, paciente: str
+) -> str:
+    trabajo = f" {texto} "
+    # Elimina precio.
+    candidatos_precio = [f"{precio:.2f}".replace(".", "[.,]")]
+    if float(precio).is_integer():
+        candidatos_precio.append(str(int(precio)))
+    for p in candidatos_precio:
+        trabajo = re.sub(rf"\b{p}\s*(€|euros?)?\b", " ", trabajo, flags=re.IGNORECASE)
+    # Elimina referencias de clinica.
+    trabajo = re.sub(rf"\bcl[ií]nica\s+{re.escape(clinica_alias)}\b", " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(rf"\b{re.escape(clinica_alias)}\b", " ", trabajo, flags=re.IGNORECASE)
+    # Elimina fecha/hora comunes.
+    trabajo = re.sub(r"\b(hoy|ayer|mañana|manana)\b", " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b", " ", trabajo)
+    trabajo = re.sub(
+        r"\b\d{1,2}\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?:\s+de\s+\d{4})?\b",
+        " ",
+        trabajo,
+        flags=re.IGNORECASE,
+    )
+    trabajo = re.sub(r"\b(?:a\s+las\s+)?\d{1,2}(?:[:.]\d{2})?\s*(am|pm)\b", " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\b(?:a\s+las\s+)?([01]?\d|2[0-3])[:h.]([0-5]\d)\b", " ", trabajo, flags=re.IGNORECASE)
+    # Elimina iniciales de paciente.
+    if paciente:
+        trabajo = re.sub(re.escape(paciente), " ", trabajo, flags=re.IGNORECASE)
+        trabajo = re.sub(re.escape(paciente.replace(".", " ")), " ", trabajo, flags=re.IGNORECASE)
+        trabajo = re.sub(re.escape(paciente.replace(".", "")), " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\s+", " ", trabajo).strip(" ,.-")
+    # Limpia conectores sueltos al inicio/fin.
+    trabajo = re.sub(r"^(a|de|del|la|el|los|las)\s+", "", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\s+(a|de|del|la|el|los|las)$", "", trabajo, flags=re.IGNORECASE)
+    return trabajo.strip(" ,.-") or ""
 
 
 def _formatear_fecha_legible(fecha: datetime) -> str:
@@ -292,7 +453,10 @@ def _fecha_iso_a_legible(fecha_iso: str, fallback: datetime) -> str:
 
 
 async def _gestionar_registro(update: Update, datos: dict[str, Any], clinicas: dict[str, dict[str, Any]]) -> None:
+    texto_original = (update.message.text or "").strip() if update.message else ""
     clinica_alias = _resolver_alias_clinica(str(datos.get("clinica", "")), clinicas)
+    if not clinica_alias:
+        clinica_alias = _resolver_alias_clinica_desde_texto(texto_original, clinicas)
     clinica_cfg = clinicas.get(clinica_alias)
     if not clinica_cfg:
         await update.message.reply_text(
@@ -304,10 +468,19 @@ async def _gestionar_registro(update: Update, datos: dict[str, Any], clinicas: d
     porcentaje = float(clinica_cfg["porcentaje"])
     ingreso = round(precio * porcentaje / 100.0, 2)
     fecha_msg = update.message.date.astimezone(TZ) if update.message and update.message.date else datetime.now(TZ)
-    texto_original = (update.message.text or "").strip() if update.message else ""
     fecha_tratamiento_iso, hora_tratamiento = _resolver_fecha_hora_tratamiento(datos, texto_original, fecha_msg)
     fecha_mensaje_legible = _formatear_fecha_legible(fecha_msg)
     fecha_tratamiento_legible = _fecha_iso_a_legible(fecha_tratamiento_iso, fecha_msg)
+    paciente = _formatear_iniciales_paciente(
+        str(datos.get("paciente") or _extraer_paciente_desde_texto(texto_original, clinica_alias))
+    )
+    tratamiento_original = str(datos.get("tratamiento", "")).strip()
+    tratamiento_por_descarte = _extraer_tratamiento_por_descarte(
+        texto_original, clinica_alias, precio, fecha_msg, paciente
+    )
+    if tratamiento_por_descarte:
+        tratamiento_original = tratamiento_por_descarte
+    tratamiento_normalizado = _normalizar_tratamiento(tratamiento_original) or tratamiento_original
 
     fila = {
         "fecha_mensaje": fecha_mensaje_legible,
@@ -316,7 +489,9 @@ async def _gestionar_registro(update: Update, datos: dict[str, Any], clinicas: d
         "hora_tratamiento": hora_tratamiento,
         "clinica": clinica_alias,
         "clinica_nombre": clinica_cfg["nombre"],
-        "tratamiento": str(datos["tratamiento"]).strip(),
+        "paciente": paciente,
+        "tratamiento_original": tratamiento_original,
+        "tratamiento_normalizado": tratamiento_normalizado,
         "precio_total": round(precio, 2),
         "porcentaje": round(porcentaje, 2),
         "ingreso_dentista": ingreso,
@@ -326,7 +501,9 @@ async def _gestionar_registro(update: Update, datos: dict[str, Any], clinicas: d
     await update.message.reply_text(
         "\n".join(
             [
-                f"✅ {fila['tratamiento']} — {clinica_cfg['nombre']}",
+                f"✅ {fila['tratamiento_normalizado']} — {clinica_cfg['nombre']}",
+                f"👤 Paciente: {fila.get('paciente', '-') or '-'}",
+                f"📝 Tratamiento: {fila['tratamiento_normalizado']}",
                 f"📩 Fecha/Hora mensaje: {fila['fecha_mensaje']} {fila['hora_mensaje']}",
                 f"🦷 Fecha/Hora tratamiento: {fila['fecha_tratamiento']} {fila['hora_tratamiento']}",
                 f"Precio total: {_formatear_euros(fila['precio_total'])}",
@@ -378,7 +555,7 @@ async def _gestionar_consulta(update: Update, datos: dict[str, Any]) -> None:
             await update.message.reply_text("No hay filas para borrar.")
             return
         await update.message.reply_text(
-            f"🗑️ Eliminado: {borrado['tratamiento']} ({_formatear_euros(float(borrado['ingreso_dentista']))})"
+            f"🗑️ Eliminado: {borrado['tratamiento_normalizado']} ({_formatear_euros(float(borrado['ingreso_dentista']))})"
         )
         return
 
@@ -399,8 +576,21 @@ async def _gestionar_consulta(update: Update, datos: dict[str, Any]) -> None:
             await update.message.reply_text(f"No encontré ningún tratamiento con ID {fila_id}.")
             return
         await update.message.reply_text(
-            f"🗑️ Eliminado {eliminado['tratamiento']} ({_formatear_euros(float(eliminado['ingreso_dentista']))})"
+            f"🗑️ Eliminado {eliminado['tratamiento_normalizado']} ({_formatear_euros(float(eliminado['ingreso_dentista']))})"
         )
+        return
+
+    if intencion == "editar_ultimo_tratamiento":
+        nuevo = str(parametros.get("tratamiento", "")).strip()
+        if not nuevo:
+            await update.message.reply_text("Indica el nuevo tratamiento tras 'cambia el último tratamiento a ...'.")
+            return
+        normalizado = _normalizar_tratamiento(nuevo) or nuevo
+        actualizado = editar_ultimo_tratamiento(nuevo, normalizado)
+        if not actualizado:
+            await update.message.reply_text("No encontré una fila de tratamiento para editar.")
+            return
+        await update.message.reply_text(f"✏️ Último tratamiento actualizado a: {normalizado}")
         return
 
     if intencion == "crear_fila_total":
@@ -468,7 +658,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
         await update.message.reply_text(
             "No he entendido bien el tratamiento. "
-            "Prueba con algo como: 'obturación, clínica sonrisas, 140€'."
+            "Prueba con algo como: 'obturación molar, j.g.v, clínica sonrisas, 140€'."
         )
     except Exception as exc:
         logger.exception("Error en on_message: %s", exc)

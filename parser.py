@@ -14,12 +14,12 @@ def _construir_prompt_sistema() -> str:
         "Debes responder UNICAMENTE con JSON valido y sin texto extra. "
         "No uses markdown, no uses comentarios, no expliques nada. "
         "Posibles formatos de salida:\n"
-        '1) Registro:\n{"tipo":"registro","tratamiento":"...","clinica":"...","precio":0.0,"fecha_tratamiento":"YYYY-MM-DD|hoy|ayer","hora_tratamiento":"HH:MM|-"}\n'
+        '1) Registro:\n{"tipo":"registro","tratamiento":"...","paciente":"J.G.V","clinica":"...","precio":0.0,"fecha_tratamiento":"YYYY-MM-DD|hoy|ayer","hora_tratamiento":"HH:MM|-"}\n'
         '2) Consulta:\n{"tipo":"consulta","intencion":"resumen_mes","parametros":{"mes":"marzo"}}\n'
         '3) Desconocido:\n{"tipo":"desconocido"}\n'
         "Intenciones permitidas para consulta: "
         "resumen_mes, resumen_semana, resumen_mes_clinica, borrar_ultimo, exportar_mes, "
-        "eliminar_tratamiento, crear_hoja_mes, crear_fila_total, aplicar_formato, recalcular_total.\n"
+        "eliminar_tratamiento, crear_hoja_mes, crear_fila_total, aplicar_formato, recalcular_total, editar_ultimo_tratamiento.\n"
         "Reglas:\n"
         "- clinica debe ser alias corto en minusculas (ej: sonrisas, norte, sur) si se puede inferir.\n"
         "- precio debe ser numero decimal sin simbolo.\n"
@@ -67,6 +67,7 @@ def _parsear_json_seguro(texto: str) -> dict[str, Any]:
         return {
             "tipo": "registro",
             "tratamiento": tratamiento.strip(),
+            "paciente": data.get("paciente"),
             "clinica": clinica.strip().lower(),
             "precio": precio_float,
             "fecha_tratamiento": data.get("fecha_tratamiento"),
@@ -122,27 +123,27 @@ def _extraer_registro_por_patron(texto: str) -> dict[str, Any]:
         if match_alias:
             clinica = match_alias.group(1).strip().lower()
 
-    # Toma como tratamiento lo que aparece antes de la clínica o del precio.
-    corte = match_precio.start()
+    # Extrae iniciales de paciente.
+    paciente = ""
+    match_paciente = re.search(r"\b([A-Za-z]{1,3}(?:\.[A-Za-z]{1,3}){1,6})\b", texto_limpio)
+    if match_paciente:
+        paciente = ".".join([g.upper() for g in match_paciente.group(1).split(".") if g])
+
+    # Determina tratamiento por descarte de metadata.
+    trabajo = f" {texto_limpio} "
+    trabajo = re.sub(rf"\b{re.escape(match_precio.group(0))}\b", " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\b\d{1,2}\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?:\s+de\s+\d{4})?\b", " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b", " ", trabajo)
+    trabajo = re.sub(r"\b(?:a\s+las\s+)?\d{1,2}(?:[:.]\d{2})?\s*(am|pm)\b", " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\b(hoy|ayer|mañana|manana)\b", " ", trabajo, flags=re.IGNORECASE)
     if match_clinica:
-        corte = min(corte, match_clinica.start())
-
-    tratamiento = texto_limpio[:corte].strip(" ,.-")
-    if not tratamiento:
-        # Fallback: intenta el texto entre clínica y precio.
-        if match_clinica and match_clinica.end() < match_precio.start():
-            tratamiento = texto_limpio[match_clinica.end() : match_precio.start()].strip(" ,.-")
-        if not tratamiento:
-            return {"tipo": "desconocido"}
-
-    tratamiento = re.sub(
-        r"^(hoy\s+(hice|realic[eé])\s+)?(una|un|la|el)\s+",
-        "",
-        tratamiento,
-        flags=re.IGNORECASE,
-    ).strip()
-    if not tratamiento:
-        return {"tipo": "desconocido"}
+        trabajo = re.sub(rf"\bcl[ií]nica\s+{re.escape(match_clinica.group(1))}\b", " ", trabajo, flags=re.IGNORECASE)
+    if clinica:
+        trabajo = re.sub(rf"\b{re.escape(clinica)}\b", " ", trabajo, flags=re.IGNORECASE)
+    if paciente:
+        trabajo = re.sub(re.escape(paciente), " ", trabajo, flags=re.IGNORECASE)
+    trabajo = re.sub(r"\s+", " ", trabajo).strip(" ,.-")
+    tratamiento = trabajo or "Tratamiento"
 
     if not clinica:
         return {"tipo": "desconocido"}
@@ -150,6 +151,7 @@ def _extraer_registro_por_patron(texto: str) -> dict[str, Any]:
     return {
         "tipo": "registro",
         "tratamiento": tratamiento,
+        "paciente": paciente,
         "clinica": clinica,
         "precio": precio,
     }
@@ -201,6 +203,16 @@ def _extraer_consulta_por_patron(texto: str) -> dict[str, Any]:
                 "tipo": "consulta",
                 "intencion": "eliminar_tratamiento",
                 "parametros": {"id": match_id.group(1)},
+            }
+
+    match_editar_ultimo = re.search(r"cambia(?:r)?\s+el\s+[uú]ltimo\s+tratamiento\s+a\s+(.+)$", t)
+    if match_editar_ultimo:
+        nuevo = match_editar_ultimo.group(1).strip(" .")
+        if nuevo:
+            return {
+                "tipo": "consulta",
+                "intencion": "editar_ultimo_tratamiento",
+                "parametros": {"tratamiento": nuevo},
             }
 
     return {"tipo": "desconocido"}

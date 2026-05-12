@@ -19,7 +19,9 @@ CABECERAS = [
     "Fecha Tratamiento",
     "Hora Tratamiento",
     "Clínica",
-    "Tratamiento",
+    "Paciente",
+    "Tratamiento Original",
+    "Tratamiento Normalizado",
     "Precio Total (€)",
     "Porcentaje (%)",
     "Ingreso Dentista (€)",
@@ -107,7 +109,7 @@ def _obtener_todas_hojas():
 def _asegurar_cabecera(hoja) -> None:
     fila_1 = hoja.row_values(1)
     if fila_1[: len(CABECERAS)] != CABECERAS:
-        hoja.update("A1:J1", [CABECERAS])
+        hoja.update("A1:L1", [CABECERAS])
 
 
 def _normalizar_mes(mes: Optional[str]) -> Optional[int]:
@@ -157,12 +159,12 @@ def _fila_a_dict(fila: list[Any]) -> Optional[dict[str, Any]]:
     if len(fila) < 7 or _es_fila_total(fila):
         return None
 
-    # Nuevo formato con ID (10 columnas).
-    if len(fila) >= 10:
+    # Nuevo formato con ID (12 columnas).
+    if len(fila) >= 12:
         try:
-            precio = float(str(fila[7]).replace(",", "."))
-            porcentaje = float(str(fila[8]).replace(",", "."))
-            ingreso = float(str(fila[9]).replace(",", "."))
+            precio = float(str(fila[9]).replace(",", "."))
+            porcentaje = float(str(fila[10]).replace(",", "."))
+            ingreso = float(str(fila[11]).replace(",", "."))
         except (ValueError, TypeError):
             return None
         return {
@@ -172,7 +174,9 @@ def _fila_a_dict(fila: list[Any]) -> Optional[dict[str, Any]]:
             "fecha_tratamiento": str(fila[3]),
             "hora_tratamiento": str(fila[4]),
             "clinica": str(fila[5]),
-            "tratamiento": str(fila[6]),
+            "paciente": str(fila[6]),
+            "tratamiento_original": str(fila[7]),
+            "tratamiento_normalizado": str(fila[8]),
             "precio_total": precio,
             "porcentaje": porcentaje,
             "ingreso_dentista": ingreso,
@@ -193,7 +197,9 @@ def _fila_a_dict(fila: list[Any]) -> Optional[dict[str, Any]]:
             "fecha_tratamiento": str(fila[2]),
             "hora_tratamiento": str(fila[3]),
             "clinica": str(fila[4]),
-            "tratamiento": str(fila[5]),
+            "paciente": "",
+            "tratamiento_original": str(fila[5]),
+            "tratamiento_normalizado": str(fila[5]),
             "precio_total": precio,
             "porcentaje": porcentaje,
             "ingreso_dentista": ingreso,
@@ -214,7 +220,9 @@ def _fila_a_dict(fila: list[Any]) -> Optional[dict[str, Any]]:
         "fecha_tratamiento": fecha,
         "hora_tratamiento": "-",
         "clinica": str(fila[2]),
-        "tratamiento": str(fila[3]),
+        "paciente": "",
+        "tratamiento_original": str(fila[3]),
+        "tratamiento_normalizado": str(fila[3]),
         "precio_total": precio,
         "porcentaje": porcentaje,
         "ingreso_dentista": ingreso,
@@ -237,7 +245,7 @@ def _aplicar_formato_fila_total(hoja, idx_total: int) -> None:
     # Reaplica formato visual a la fila TOTAL para evitar que se desplace
     # cuando se insertan nuevas filas antes de ella.
     hoja.format(
-        f"A{idx_total}:J{idx_total}",
+        f"A{idx_total}:L{idx_total}",
         {
             "textFormat": {"bold": True},
             "backgroundColor": {"red": 0.85, "green": 0.95, "blue": 0.85},
@@ -250,7 +258,7 @@ def _aplicar_formato_fila_total(hoja, idx_total: int) -> None:
         },
     )
     hoja.format(
-        f"J{idx_total}",
+        f"L{idx_total}",
         {
             "numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"},
             "horizontalAlignment": "RIGHT",
@@ -261,7 +269,7 @@ def _aplicar_formato_fila_total(hoja, idx_total: int) -> None:
 def _aplicar_formato_fila_datos(hoja, idx_fila: int) -> None:
     # Normaliza la fila de datos para que no herede el estilo visual del TOTAL.
     hoja.format(
-        f"A{idx_fila}:J{idx_fila}",
+        f"A{idx_fila}:L{idx_fila}",
         {
             "textFormat": {"bold": False},
             "backgroundColor": {"red": 1.0, "green": 1.0, "blue": 1.0},
@@ -273,9 +281,9 @@ def _aplicar_formato_fila_datos(hoja, idx_fila: int) -> None:
             },
         },
     )
-    hoja.format(f"H{idx_fila}", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
     hoja.format(f"J{idx_fila}", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
-    hoja.format(f"I{idx_fila}", {"numberFormat": {"type": "NUMBER", "pattern": "0.00"}})
+    hoja.format(f"L{idx_fila}", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
+    hoja.format(f"K{idx_fila}", {"numberFormat": {"type": "NUMBER", "pattern": "0.00"}})
 
 
 def _recalcular_fila_total_hoja(hoja) -> None:
@@ -286,14 +294,27 @@ def _recalcular_fila_total_hoja(hoja) -> None:
         formula_porcentaje = ""
         formula_ingreso_total = "=0"
     else:
-        formula_precio_total = f"=SUM(H2:H{idx_datos_final})"
+        formula_precio_total = f"=SUM(J2:J{idx_datos_final})"
         # Todas las filas de la hoja son de la misma clinica, por tanto el % es el mismo.
-        formula_porcentaje = f"=IFERROR(INDEX(I2:I{idx_datos_final},1),\"\")"
-        formula_ingreso_total = f"=SUM(J2:J{idx_datos_final})"
-    fila_total = ["", "", "", "", "", "", "TOTAL", formula_precio_total, formula_porcentaje, formula_ingreso_total]
+        formula_porcentaje = f"=IFERROR(INDEX(K2:K{idx_datos_final},1),\"\")"
+        formula_ingreso_total = f"=SUM(L2:L{idx_datos_final})"
+    fila_total = [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "TOTAL",
+        formula_precio_total,
+        formula_porcentaje,
+        formula_ingreso_total,
+    ]
 
     if idx_total:
-        hoja.update(f"A{idx_total}:J{idx_total}", [fila_total], value_input_option="USER_ENTERED")
+        hoja.update(f"A{idx_total}:L{idx_total}", [fila_total], value_input_option="USER_ENTERED")
         _aplicar_formato_fila_total(hoja, idx_total)
     else:
         hoja.append_row(fila_total, value_input_option="USER_ENTERED")
@@ -334,7 +355,9 @@ def anadir_fila(datos: dict[str, Any]) -> dict[str, Any]:
         datos["fecha_tratamiento"],
         datos["hora_tratamiento"],
         datos["clinica"],
-        datos["tratamiento"],
+        datos.get("paciente", ""),
+        datos["tratamiento_original"],
+        datos["tratamiento_normalizado"],
         f"{datos['precio_total']:.2f}",
         f"{datos['porcentaje']:.2f}",
         f"{datos['ingreso_dentista']:.2f}",
@@ -456,7 +479,7 @@ def eliminar_fila_por_id(fila_id: str) -> Optional[dict[str, Any]]:
 def aplicar_formato_hoja() -> None:
     for hoja in _obtener_todas_hojas():
         hoja.format(
-            "A1:J1",
+            "A1:L1",
             {
                 "textFormat": {"bold": True},
                 "horizontalAlignment": "CENTER",
@@ -464,10 +487,10 @@ def aplicar_formato_hoja() -> None:
             },
         )
         hoja.freeze(rows=1)
-        hoja.columns_auto_resize(0, 10)
-        hoja.format("H:H", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
+        hoja.columns_auto_resize(0, 12)
         hoja.format("J:J", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
-        hoja.format("I:I", {"numberFormat": {"type": "NUMBER", "pattern": "0.00"}})
+        hoja.format("L:L", {"numberFormat": {"type": "CURRENCY", "pattern": "#,##0.00€"}})
+        hoja.format("K:K", {"numberFormat": {"type": "NUMBER", "pattern": "0.00"}})
 
 
 def crear_hoja_mes(mes: Optional[str] = None, anio: Optional[int] = None) -> str:
@@ -477,7 +500,7 @@ def crear_hoja_mes(mes: Optional[str] = None, anio: Optional[int] = None) -> str
     hoja = _obtener_hoja(nombre)
     filas = obtener_filas(mes=MESES_NOMBRE[mes_num].lower(), anio=anio_num)
     if hoja.row_count > 1:
-        hoja.batch_clear(["A2:J"])
+        hoja.batch_clear(["A2:L"])
     valores = []
     for fila in filas:
         valores.append(
@@ -488,14 +511,16 @@ def crear_hoja_mes(mes: Optional[str] = None, anio: Optional[int] = None) -> str
                 fila["fecha_tratamiento"],
                 fila["hora_tratamiento"],
                 fila["clinica"],
-                fila["tratamiento"],
+                fila.get("paciente", ""),
+                fila["tratamiento_original"],
+                fila["tratamiento_normalizado"],
                 f"{fila['precio_total']:.2f}",
                 f"{fila['porcentaje']:.2f}",
                 f"{fila['ingreso_dentista']:.2f}",
             ]
         )
     if valores:
-        hoja.update(f"A2:J{1+len(valores)}", valores)
+        hoja.update(f"A2:L{1+len(valores)}", valores)
     return nombre
 
 
@@ -514,7 +539,9 @@ def exportar_excel(mes: Optional[str] = None) -> BytesIO:
                 fila["fecha_tratamiento"],
                 fila["hora_tratamiento"],
                 fila["clinica"],
-                fila["tratamiento"],
+                fila.get("paciente", ""),
+                fila["tratamiento_original"],
+                fila["tratamiento_normalizado"],
                 float(fila["precio_total"]),
                 float(fila["porcentaje"]),
                 float(fila["ingreso_dentista"]),
@@ -534,3 +561,44 @@ def nombre_archivo_mes(mes: Optional[str] = None) -> str:
 
 def fecha_legible_hoy() -> str:
     return _formatear_fecha_legible(datetime.now(TZ))
+
+
+def editar_ultimo_tratamiento(nuevo_original: str, nuevo_normalizado: str) -> Optional[dict[str, Any]]:
+    ultimo_item = None
+    ultimo_dt = None
+    ultimo_hoja = None
+    ultimo_idx = None
+    for hoja in _obtener_todas_hojas():
+        filas = hoja.get_all_values()
+        if len(filas) <= 1:
+            continue
+        idx_total = _indice_fila_total(hoja)
+        limite = idx_total - 1 if idx_total else len(filas)
+        for idx in range(2, limite + 1):
+            item = _fila_a_dict(filas[idx - 1])
+            if not item:
+                continue
+            fecha = _parsear_fecha(item.get("fecha_mensaje", "")) or datetime.now(TZ)
+            try:
+                hora = datetime.strptime(item.get("hora_mensaje", "00:00:00"), "%H:%M:%S").time()
+            except ValueError:
+                hora = datetime.strptime("00:00:00", "%H:%M:%S").time()
+            dt = datetime.combine(fecha.date(), hora, tzinfo=TZ)
+            if ultimo_dt is None or dt > ultimo_dt:
+                ultimo_dt = dt
+                ultimo_item = item
+                ultimo_hoja = hoja
+                ultimo_idx = idx
+
+    if not ultimo_hoja or not ultimo_idx or not ultimo_item:
+        return None
+
+    # Columnas H e I para original y normalizado en el nuevo esquema.
+    ultimo_hoja.update(
+        f"H{ultimo_idx}:I{ultimo_idx}",
+        [[nuevo_original, nuevo_normalizado]],
+        value_input_option="USER_ENTERED",
+    )
+    ultimo_item["tratamiento_original"] = nuevo_original
+    ultimo_item["tratamiento_normalizado"] = nuevo_normalizado
+    return ultimo_item

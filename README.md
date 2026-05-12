@@ -5,10 +5,13 @@ Bot de Telegram para que una dentista autónoma registre tratamientos diarios, c
 ## Funcionalidades
 
 - Registro de tratamientos por texto (ej. `obturación 140 sonrisas`).
+- Captura y normalización de iniciales de paciente (ej. `j.g.v` -> `J.G.V`).
+- Guardado de `Tratamiento Original` y `Tratamiento Normalizado`.
 - Cálculo automático de ingreso dentista según porcentaje por clínica.
 - Guardado automático en Google Sheets.
 - Consultas de resumen mensual y semanal.
 - Borrado del último registro.
+- Edición del último tratamiento (`cambia el último tratamiento a ...`).
 - Exportación mensual a archivo `.xlsx`.
 - Soporte actual de entrada: texto (si llega voz, el bot informa que todavía no está soportado).
 
@@ -94,7 +97,7 @@ Si todo va bien, verás en logs que el bot queda esperando mensajes.
 
 El bot garantiza esta cabecera en la fila 1:
 
-`Fecha | Hora | Clínica | Tratamiento | Precio Total (€) | Porcentaje (%) | Ingreso Dentista (€)`
+`ID | Fecha Mensaje | Hora Mensaje | Fecha Tratamiento | Hora Tratamiento | Clínica | Paciente | Tratamiento Original | Tratamiento Normalizado | Precio Total (€) | Porcentaje (%) | Ingreso Dentista (€)`
 
 No hace falta crearla manualmente; se crea/corrige automáticamente al arrancar.
 
@@ -102,8 +105,8 @@ No hace falta crearla manualmente; se crea/corrige automáticamente al arrancar.
 
 ### Registro
 
-- `obturación molar, clínica sonrisas, 140 euros`
-- `obturacion 140 sonrisas`
+- `obturación molar, j.g.v, clínica sonrisas, 140 euros`
+- `2 recos + profi, eg.h.r, hermosilla, 220 euros`
 - `hoy hice una endodoncia en clínica norte, 380`
 
 ### Consultas
@@ -112,6 +115,7 @@ No hace falta crearla manualmente; se crea/corrige automáticamente al arrancar.
 - `resumen de marzo`
 - `¿cuánto llevo esta semana?`
 - `borra el último registro`
+- `cambia el último tratamiento a 1 RECO + 2 OBT`
 - `exportar mes`
 - `¿cuánto he ganado en clínica norte este mes?`
 
