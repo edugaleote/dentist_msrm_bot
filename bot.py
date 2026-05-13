@@ -126,6 +126,47 @@ def _formatear_euros(valor: float) -> str:
     return f"{valor:.2f}€"
 
 
+def _resolver_precio_desde_texto(texto: str, precio_llm: float) -> float:
+    # 1) Caso ideal: número explícito con euros/€.
+    matches_euro = list(re.finditer(r"\b(\d+(?:[.,]\d+)?)\s*(€|euros?)\b", texto, flags=re.IGNORECASE))
+    if matches_euro:
+        valor = matches_euro[-1].group(1).replace(",", ".")
+        try:
+            precio = float(valor)
+            if precio > 0:
+                return precio
+        except ValueError:
+            pass
+
+    # 2) Fallback: toma el último número "fuerte" (normalmente el precio),
+    # ignorando tiempos tipo 18:00 o 5.30am.
+    candidatos: list[float] = []
+    for m in re.finditer(r"\b\d+(?:[.,]\d+)?\b", texto):
+        token = m.group(0)
+        ini, fin = m.span()
+        prev = texto[max(0, ini - 2) : ini]
+        nxt = texto[fin : min(len(texto), fin + 6)].lower()
+        # Evita capturar horas.
+        if prev.endswith(":") or prev.endswith("."):
+            continue
+        if re.match(r"^\s*(am|pm)\b", nxt):
+            continue
+        try:
+            v = float(token.replace(",", "."))
+        except ValueError:
+            continue
+        candidatos.append(v)
+
+    if candidatos:
+        # Si el LLM dio un valor muy pequeño (ej: 1 de "1 reco"), corrígelo.
+        if precio_llm <= 5 and any(v > 5 for v in candidatos):
+            return [v for v in candidatos if v > 5][-1]
+        # Si hay candidatos razonables, quédate con el último.
+        return candidatos[-1]
+
+    return precio_llm
+
+
 def _formatear_iniciales_paciente(valor: str) -> str:
     t = (valor or "").strip().upper()
     if not t:
@@ -468,7 +509,8 @@ async def _gestionar_registro(update: Update, datos: dict[str, Any], clinicas: d
         )
         return
 
-    precio = float(datos["precio"])
+    precio_llm = float(datos["precio"])
+    precio = _resolver_precio_desde_texto(texto_original, precio_llm)
     porcentaje = float(clinica_cfg["porcentaje"])
     ingreso = round(precio * porcentaje / 100.0, 2)
     fecha_msg = update.message.date.astimezone(TZ) if update.message and update.message.date else datetime.now(TZ)
